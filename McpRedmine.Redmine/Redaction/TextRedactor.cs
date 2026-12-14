@@ -1,4 +1,6 @@
+using System.Globalization;
 using System.Numerics;
+using System.Text;
 using System.Text.RegularExpressions;
 using McpRedmine.Config;
 
@@ -64,10 +66,12 @@ public sealed partial class TextRedactor
         try
         {
             var result = PrivateKey().Replace(text, m => Placeholder("private-key", m.Value));
+            result = SecretLink().Replace(result, m => Placeholder("secret-link", m.Value));
             result = Jwt().Replace(result, m => Placeholder("secret", m.Value));
             result = KnownToken().Replace(result, m => Placeholder("secret", m.Value));
             result = UrlPassword().Replace(result, m => Placeholder("secret", m.Value));
             result = AuthorizationValue().Replace(result, m => Placeholder("secret", m.Value));
+            result = MaskLabelledPasswords(result);
             result = SecretAssignment().Replace(result, MaskAssignment);
             result = Email().Replace(result, MaskEmail);
             result = Iban().Replace(result, m => IsPolishIban(m.Value) ? Placeholder("iban", Digits(m.Value)) : m.Value);
@@ -113,7 +117,10 @@ public sealed partial class TextRedactor
                 kinds.Add("password inside a URL");
             if (AuthorizationValue().IsMatch(text))
                 kinds.Add("Authorization credential");
-            if (SecretAssignment().Matches(text).Any(m => LooksLikeSecretValue(m.Groups["value"].Value)))
+            if (SecretLink().IsMatch(text))
+                kinds.Add("link to a one-time-secret service");
+            if (SecretAssignment().Matches(text).Any(m => LooksLikeSecretValue(m.Groups["value"].Value))
+                || LabelledPasswordSpans(text).Any(span => LooksLikeSecretValue(text[span.Start..span.End])))
                 kinds.Add("password or key assignment");
         }
         catch (RegexMatchTimeoutException)
@@ -134,6 +141,102 @@ public sealed partial class TextRedactor
         return trimmed.Any(char.IsDigit)
                || trimmed.Any(c => "@#$%^&*()_+=~/\\".Contains(c, StringComparison.Ordinal))
                || (trimmed.Length >= 16 && trimmed.Any(char.IsUpper) && trimmed.Any(char.IsLower));
+    }
+
+    /// <summary>
+    /// A password written next to its label: "Hasło: x", "Hasło x", "Pass x", "Pswd: x", "Password = x", "Hasło do bazy: x".
+    /// Matched on a folded copy of the text (case and diacritics ignored, see <see cref="Fold"/>); only the value is cut out of the original.
+    /// </summary>
+    private string MaskLabelledPasswords(string text)
+    {
+        var spans = LabelledPasswordSpans(text);
+        if (spans.Count == 0)
+            return text;
+
+        var result = new StringBuilder(text);
+        var seen = new Dictionary<string, string>(StringComparer.Ordinal);
+        for (var i = spans.Count - 1; i >= 0; i--)
+        {
+            var (start, end) = spans[i];
+            var value = text[start..end];
+            var placeholder = Placeholder("secret", value);
+            seen[value] = placeholder;
+            result.Remove(start, end - start).Insert(start, placeholder);
+        }
+
+        // Only the labelled occurrences are replaced by position, so a short value ("test") is not erased from the rest of the text;
+        // a long one that is repeated elsewhere without its label is masked there too.
+        var masked = result.ToString();
+        foreach (var (value, placeholder) in seen.Where(p => p.Key.Length >= 8).OrderByDescending(p => p.Key.Length))
+            masked = masked.Replace(value, placeholder, StringComparison.Ordinal);
+        return masked;
+    }
+
+    /// <summary>Where the values of labelled passwords are in the ORIGINAL text, ascending.</summary>
+    private static List<(int Start, int End)> LabelledPasswordSpans(string text)
+    {
+        var (folded, map) = Fold(text);
+        var spans = new List<(int Start, int End)>();
+        foreach (Match match in LabelledPassword().Matches(folded))
+        {
+            var group = match.Groups["value"];
+            var start = map[group.Index];
+            var end = map[group.Index + group.Length - 1] + 1;
+            while (end < text.Length && CharUnicodeInfo.GetUnicodeCategory(text[end]) == UnicodeCategory.NonSpacingMark)
+                end++; // a combining mark that belongs to the last letter
+
+            // A full stop after an unquoted value ends the sentence, it is not part of the password.
+            if (!IsQuote(text[start]))
+                while (end > start + 1 && text[end - 1] == '.')
+                    end--;
+
+            var value = text[start..end];
+            if (IsPlaceholderOrFiller(value) || !value.Any(char.IsLetterOrDigit))
+                continue;
+
+            spans.Add((start, end));
+        }
+
+        return spans;
+    }
+
+    private static bool IsQuote(char c) => c is '"' or '\'' or '`' or '„' or '“' or '”' or '‘' or '’';
+
+    /// <summary>
+    /// The text with case and diacritics reduced to the plain letter, plus where each folded char came from in the original
+    /// (combining marks are dropped, so the two can differ in length): "Hasło" becomes "Haslo".
+    /// </summary>
+    private static (string Folded, int[] Map) Fold(string text)
+    {
+        var folded = new StringBuilder(text.Length);
+        var map = new List<int>(text.Length);
+        for (var i = 0; i < text.Length; i++)
+        {
+            var ch = text[i];
+            if (ch < 128 || char.IsSurrogate(ch))
+            {
+                folded.Append(ch);
+                map.Add(i);
+                continue;
+            }
+
+            if (CharUnicodeInfo.GetUnicodeCategory(ch) == UnicodeCategory.NonSpacingMark)
+                continue;
+
+            // 'ł' and a few others have no decomposition into a letter and a mark.
+            var plain = ch switch { 'ł' => 'l', 'Ł' => 'L', 'đ' => 'd', 'Đ' => 'D', 'ø' => 'o', 'Ø' => 'O', _ => ch };
+            if (plain == ch)
+            {
+                var decomposed = ch.ToString().Normalize(NormalizationForm.FormD);
+                if (decomposed.Length > 0 && CharUnicodeInfo.GetUnicodeCategory(decomposed[0]) != UnicodeCategory.NonSpacingMark)
+                    plain = decomposed[0];
+            }
+
+            folded.Append(plain);
+            map.Add(i);
+        }
+
+        return (folded.ToString(), map.ToArray());
     }
 
     private string Placeholder(string kind, string value)
@@ -248,6 +351,25 @@ public sealed partial class TextRedactor
         @"(?<key>\b(?:password|passwd|pwd|secret|client[_-]?secret|api[_-]?key|apikey|access[_-]?key|access[_-]?token|auth[_-]?token|refresh[_-]?token|private[_-]?key|token|has[łl]o)\b)(?<sep>[""']?\s*[:=]\s*[""']?)(?<value>[^\s""'`;,&<>]{3,})",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, TimeoutMilliseconds)]
     private static partial Regex SecretAssignment();
+
+    // Labels of a password somebody types into a ticket. Without ':' / '=' / ' - ' between label and value ("Hasło x", "password reset")
+    // the next word may just be prose, so there the value must not be a common word; a result word (ok, passed, ...) is never a value.
+    private const string PasswordLabels = "password|passwd|pass|pswd|pwd|haslo|hasla";
+    private const string ProseWords = "jest|nie|oraz|dla|the|for|and|was|has|are|reset|resetu|policy|zmiany|zmienic|wygasl|wygasa|wygasnie|expired|change|changed|incorrect|wrong|manager|pole|field|jak|ale|czy|lub|bez|przy|new|old|nowe|nowy|stare|stary|required|wymagane|musi|must|should|powinno|nalezy|moze|can";
+    private const string ResultWords = "ok|true|false|yes|no|none|null|passed|failed|fail|na";
+
+    [GeneratedRegex(
+        $@"\b(?:{PasswordLabels})\b(?:(?:[ \t]+(?:do|dla|for|of|to)[ \t]+[^\s:=]{{1,40}})?[ \t]*(?:[:=]|[ \t][-–—](?=[ \t]))[ \t]*\r?\n?[ \t]*(?!(?:{ResultWords})(?![\p{{L}}\p{{N}}]))(?<value>[""'`„“”‘’][^""'`„“”‘’\r\n]{{1,200}}[""'`„“”‘’]|[^\s""'`;,&<>]{{3,}})|[ \t]+(?!(?:{ProseWords}|{ResultWords})(?![\p{{L}}\p{{N}}]))(?<value>[^\s""'`;,&<>]{{3,}}))",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, TimeoutMilliseconds)]
+    private static partial Regex LabelledPassword();
+
+    // A link to a service that hands out a secret once (SnapPass, OneTimeSecret, PWPush, Yopass, Privnote, scrt.link, Bitwarden Send): the link IS
+    // the secret and opening it burns it. A whole URL with such a name anywhere in it, or a bare "snappass.example.com/token" address.
+    [GeneratedRegex(
+        @"(?:https?://[^\s<>""')\]]*(?:snappass|onetimesecret|pwpush|yopass|privnote|scrt\.link|send\.bitwarden\.com)[^\s<>""')\]]*"
+        + @"|\b[\w.-]*(?:snappass|onetimesecret|pwpush|yopass|privnote)[\w.-]*\.[a-z]{2,}(?:[:/?#][^\s<>""')\]]*)?)(?<![.,;:!?])",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, TimeoutMilliseconds)]
+    private static partial Regex SecretLink();
 
     [GeneratedRegex(@"(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]+@(?<domain>[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,})(?![A-Za-z0-9-])", RegexOptions.None, TimeoutMilliseconds)]
     private static partial Regex Email();

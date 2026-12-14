@@ -67,6 +67,90 @@ public class TextRedactorTests
     public void Key_value_secrets_keep_the_name_and_lose_the_value(string input, string expected) =>
         Assert.Equal(expected, On().Redact(input));
 
+    [Theory]
+    [InlineData("Hasło: cahjsbaishdas", "Hasło: [secret-1]")]
+    [InlineData("Hasło cahjsbaishdas", "Hasło [secret-1]")]
+    [InlineData("Pass: cahjsbaishdas", "Pass: [secret-1]")]
+    [InlineData("Pass cahjsbaishdas", "Pass [secret-1]")]
+    [InlineData("Pswd: cahjsbaishdas", "Pswd: [secret-1]")]
+    [InlineData("Pswd cahjsbaishdas", "Pswd [secret-1]")]
+    [InlineData("Password: cahjsbaishdas", "Password: [secret-1]")]
+    [InlineData("Password cahjsbaishdas", "Password [secret-1]")]
+    [InlineData("Password = cahjsbaishdas", "Password = [secret-1]")]
+    [InlineData("Hasło - cahjsbaishdas", "Hasło - [secret-1]")]
+    [InlineData("HASŁO: cahjsbaishdas", "HASŁO: [secret-1]")]
+    [InlineData("haslo cahjsbaishdas", "haslo [secret-1]")]
+    [InlineData("hAsŁo   cahjsbaishdas", "hAsŁo   [secret-1]")]
+    [InlineData("Hasło do bazy: cahjsbaishdas", "Hasło do bazy: [secret-1]")]
+    [InlineData("Password for admin = cahjsbaishdas", "Password for admin = [secret-1]")]
+    [InlineData("login: jan, hasło: cahjsbaishdas, dalej", "login: jan, hasło: [secret-1], dalej")]
+    [InlineData("Hasło: cahjsbaishdas.", "Hasło: [secret-1].")]
+    [InlineData("Hasło: \"ala ma kota\" i tyle", "Hasło: [secret-1] i tyle")]
+    [InlineData("Hasło:\ncahjsbaishdas", "Hasło:\n[secret-1]")]
+    public void A_password_written_next_to_its_label_is_masked_whatever_the_case_diacritics_or_separator(string input, string expected) =>
+        Assert.Equal(expected, On().Redact(input));
+
+    [Fact]
+    public void A_combining_accent_in_the_label_does_not_hide_it()
+    {
+        Assert.Equal("Hasło: [secret-1]", On().Redact("Hasło: tajne123"));
+        Assert.Equal("Hasló: [secret-1]", On().Redact("Hasló: tajne123"));
+    }
+
+    [Fact]
+    public void A_short_password_is_not_erased_from_the_rest_of_the_text_but_a_long_one_is_masked_everywhere()
+    {
+        Assert.Equal("Pass: [secret-1]. Uruchom test jednostkowy.", On().Redact("Pass: test. Uruchom test jednostkowy."));
+        Assert.DoesNotContain("Zx9qLmP2zzz", On().Redact("Hasło: Zx9qLmP2zzz. Zalogowałem się przez Zx9qLmP2zzz i działa."));
+    }
+
+    [Theory]
+    [InlineData("Użytkownik zgłosił, że password reset nie działa.")]
+    [InlineData("Hasło do systemu jest ważne 30 dni.")]
+    [InlineData("Pass the parcel, passenger passes the pass.")]
+    [InlineData("Wymagana zmiana hasła co miesiąc.")]
+    [InlineData("Password policy is too strict.")]
+    [InlineData("Pole Hasło jest wymagane.")]
+    [InlineData("Hasło:")]
+    [InlineData("password")]
+    [InlineData("Pass: ******")]
+    [InlineData("Pass: OK, Fail: 2")]
+    [InlineData("Pass: true")]
+    [InlineData("Test run: Pass passed 12 of 15")]
+    public void Ordinary_prose_that_mentions_the_word_is_left_alone(string text) =>
+        Assert.Equal(text, On().Redact(text));
+
+    [Theory]
+    [InlineData("Hasło jest tutaj: https://snappass.example.com/abc123~xYz9 proszę.", "Hasło jest tutaj: [secret-link-1] proszę.")]
+    [InlineData("Link: https://SnapPass.io/token~key.", "Link: [secret-link-1].")]
+    [InlineData("Wysłałem przez snappass.firma.pl/AbC~dEf, zobacz.", "Wysłałem przez [secret-link-1], zobacz.")]
+    [InlineData("https://sekrety.firma.pl/snappass/abc~def to hasło do VPN", "[secret-link-1] to hasło do VPN")]
+    [InlineData("Zobacz [link](https://onetimesecret.com/secret/abcd1234).", "Zobacz [link]([secret-link-1]).")]
+    [InlineData("https://send.bitwarden.com/#/abc and https://pwpush.com/p/xyz", "[secret-link-1] and [secret-link-2]")]
+    public void A_link_to_a_one_time_secret_service_is_masked_whole(string input, string expected) =>
+        Assert.Equal(expected, On().Redact(input));
+
+    [Theory]
+    [InlineData("Używamy snappass do wymiany haseł, bez linków.")]
+    [InlineData("Zwykły link: https://redmine.firma.pl/issues/123 i https://example.com/docs")]
+    public void Prose_about_the_service_and_ordinary_links_are_left_alone(string text) =>
+        Assert.Equal(text, On().Redact(text));
+
+    [Theory]
+    [InlineData("Hasło: Zx9!qLmP#2")]
+    [InlineData("Pass Zx9!qLmP#2")]
+    [InlineData("zobacz https://snappass.firma.pl/abc~def")]
+    public void Outgoing_text_with_these_secrets_is_refused(string text) =>
+        Assert.NotEmpty(TextRedactor.FindSecrets(text));
+
+    [Theory]
+    [InlineData("Pass: ok")]
+    [InlineData("Password required")]
+    [InlineData("Hasło do systemu jest ważne")]
+    [InlineData("Używamy snappass do wymiany haseł")]
+    public void Outgoing_text_that_only_mentions_them_is_not_refused(string text) =>
+        Assert.Empty(TextRedactor.FindSecrets(text));
+
     [Fact]
     public void Credentials_inside_urls_and_authorization_headers_are_masked()
     {

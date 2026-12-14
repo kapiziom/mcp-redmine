@@ -65,6 +65,8 @@ Dependencies: `McpRedmine` → everything; `Redmine` → `Config`, `Secrets`; `C
   `whoami` without login and surname.
 - **Text masking** (`redact_text`, default `true`; `keep_email_domains` keeps the listed domains): in descriptions, comments, subject, custom fields,
   file names and attachment text, emails → `[email-N]`, keys/tokens/passwords (`password=…`, passwords in URLs, Bearer, JWT, private keys, ghp_/glpat-/AKIA…) → `[secret-N]`,
+  a password written next to a label (`Hasło`/`Password`/`Pass`/`Pswd`/`Pwd`, with `:`, `=`, ` - ` or just a space; case and diacritics ignored - `MaskLabelledPasswords` matches a folded copy and cuts the value out of the original; `Hasło do bazy: x`; a quoted phrase is taken whole) → `[secret-N]` (without a separator the next word must not be common prose such as `password reset`; result words `ok/true/passed/...` are never a value),
+  links to one-time-secret services (SnapPass, OneTimeSecret, PWPush, Yopass, Privnote, scrt.link, Bitwarden Send - the link IS the secret) → `[secret-link-N]`,
   PESEL/NIP/IBAN/cards (only with a valid checksum) → `[pesel-N]` etc. The same address gets the same mask within one response (`TextRedactor` per call).
   Full names of users of the same issue in the text → `J.K. (#id)`; names from outside the issue cannot be detected reliably. Regexes have a timeout (fail-closed).
   **Does not cover images** (screenshots, images embedded in docx) or PDFs saved to disk. The write tools' descriptions tell the model not to copy masks into new text.
@@ -76,7 +78,7 @@ Dependencies: `McpRedmine` → everything; `Redmine` → `Config`, `Secrets`; `C
   Hidden content in Office files (vanish runs, hidden rows/columns/sheets/slides) is skipped and reported.
   The structural defences matter most: `read_only` targets, refusing to write secrets, and the user approving write tools in the client.
 - **Outgoing writes never carry credentials:** `WriteInput.RejectSecrets` (via `TextRedactor.FindSecrets`) refuses notes/descriptions/comments/custom fields that contain
-  tokens, private keys, JWTs, URL passwords or `password=<real-looking value>`; `ApiKeyHandler` refuses any request whose URL or body contains the target's own key.
+  tokens, private keys, JWTs, URL passwords, `password=<real-looking value>` (also the labelled forms above) or a one-time-secret link; `ApiKeyHandler` refuses any request whose URL or body contains the target's own key.
 - No RAG, no local database: the server is stateless apart from caches (project ids in memory, attachment bytes in memory, files on disk for 7 days).
 - The allowlist applies to the project itself (no subprojects); `search_issues` then requires `project_id`, and `get_issue`/`add_issue_note`/`log_time` check the issue's project.
 
